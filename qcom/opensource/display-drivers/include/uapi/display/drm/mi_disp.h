@@ -7,6 +7,10 @@
 #define _MI_DISP_H_
 
 #include <linux/types.h>
+
+#ifndef BIT
+#define BIT(x) (1UL << (x))
+#endif
 #include <asm/ioctl.h>
 
 #if defined(__cplusplus)
@@ -159,6 +163,16 @@ enum cabc_status {
 	LCD_CABC_UI_ON = 1,
 	LCD_CABC_MOVIE_ON = 2,
 	LCD_CABC_STILL_ON = 3,
+};
+
+/* FOD/local HBM UI state reported to userspace (fod_ui_ready). */
+enum fod_ui_ready_state {
+	LOCAL_HBM_UI_NONE = 0,
+	GLOBAL_FOD_HBM_OVERLAY = BIT(0),
+	GLOBAL_FOD_ICON = BIT(1),
+	FOD_LOW_BRIGHTNESS_CAPTURE = BIT(2),
+	LOCAL_HBM_UI_READY  = BIT(3),
+	LOCAL_HBM_NEED_UPDATE_TO_FOD_FPS = BIT(4)
 };
 
 struct disp_base {
