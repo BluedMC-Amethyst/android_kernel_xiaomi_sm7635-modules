@@ -22,6 +22,26 @@ else
 KBUILD_OPTIONS += MODNAME?=wlan
 endif
 
+# LineageOS builds this as qcacld-3.0/.qca6750 (a link to .): take the chip
+# from the directory name, as FP6's qcacld Makefile does, and use the
+# volcano GKI profile that Xiaomi's Bazel build (wlan_qcacld3_modules.bzl) uses.
+WLAN_CHIPSET := qca_cld3
+LOCAL_DEV_NAME := $(patsubst .%,%,\
+	$(lastword $(strip $(subst /, ,$(M)))))
+
+KBUILD_EXTRA := \
+    CONFIG_IPA_OUT_OF_TREE=y \
+    CONFIG_CNSS_OUT_OF_TREE=y \
+    WLAN_PROFILE=$(LOCAL_DEV_NAME) \
+    CONFIG_QCA_CLD_WLAN_PROFILE=volcano_gki_$(LOCAL_DEV_NAME) \
+    DYNAMIC_SINGLE_CHIP=$(LOCAL_DEV_NAME) \
+    MODNAME=$(WLAN_CHIPSET)_$(LOCAL_DEV_NAME) \
+    DEVNAME=$(LOCAL_DEV_NAME)
+
+KBUILD_OPTIONS += \
+    KBUILD_EXTRA_SYMBOLS=$(M)/../../../dataipa/drivers/platform/msm/Module.symvers \
+    KBUILD_EXTRA_SYMBOLS+=$(M)/../../platform/Module.symvers
+
 #By default build for CLD
 WLAN_SELECT := CONFIG_QCA_CLD_WLAN=m
 KBUILD_OPTIONS += CONFIG_QCA_WIFI_ISOC=0
