@@ -10,6 +10,14 @@
 #include <linux/types.h>
 #include "hfi_property.h"
 
+/* MIN/MAX arrived in linux/minmax.h after 6.1.68; FP6's kernel backports them. */
+#ifndef MIN
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#endif
+#ifndef MAX
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#endif
+
 typedef u8      HFI_U8;
 typedef s8      HFI_S8;
 typedef u16     HFI_U16;
