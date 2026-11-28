@@ -338,6 +338,12 @@ camera-$(CONFIG_SPECTRA_SENSOR) += \
 	drivers/cam_sensor_module/cam_sensor_utils/cam_parklens_thread.o
 
 camera-y += drivers/camera_main.o
+# camera_main.c's banner. Xiaomi's Makefile wrote these into cam_generated_h
+# in the source tree, which is read-only in the Android build; camera_main.c
+# takes them as defines instead.
+CFLAGS_drivers/camera_main.o += -DCAMERA_COMPILE_TIME='"$(shell date)"'
+CFLAGS_drivers/camera_main.o += -DCAMERA_COMPILE_BY='"$(shell whoami)"'
+CFLAGS_drivers/camera_main.o += -DCAMERA_COMPILE_HOST='"$(shell uname -n)"'
 
 obj-m += camera.o
 BOARD_VENDOR_KERNEL_MODULES += $(KERNEL_MODULES_OUT)/camera.ko
