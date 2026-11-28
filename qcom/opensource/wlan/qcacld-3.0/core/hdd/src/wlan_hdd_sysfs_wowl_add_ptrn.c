@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2011-2020 The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -57,7 +57,7 @@ __hdd_sysfs_wowl_add_ptrn_store(struct net_device *net_dev,
 	if (!buf_local)
 		return -EINVAL;
 
-	strscpy(buf_local, buf, count);
+	strlcpy(buf_local, buf, count);
 
 	buf_local[count - 1] = '\0';
 

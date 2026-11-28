@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2015-2020, 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
 #define pr_fmt(fmt) "icnss2: " fmt
@@ -79,7 +79,7 @@
 #define ICNSS_BDF_TYPE_DEFAULT         ICNSS_BDF_ELF
 
 #define PROBE_TIMEOUT                 15000
-#define SMP2P_SOC_WAKE_TIMEOUT        500
+#define SMP2P_SOC_WAKE_TIMEOUT        1000
 #ifdef CONFIG_ICNSS2_DEBUG
 static unsigned long qmi_timeout = 3000;
 module_param(qmi_timeout, ulong, 0600);
@@ -116,7 +116,6 @@ uint64_t dynamic_feature_mask = ICNSS_DEFAULT_FEATURE_MASK;
 #define WLAN_EN_DELAY			500
 
 static DEFINE_IDA(rd_minor_id);
-static struct icnss_print_optimize print_optimize;
 
 enum icnss_pdr_cause_index {
 	ICNSS_FW_CRASH,
@@ -200,37 +199,6 @@ static void icnss_pm_relax(struct icnss_priv *priv)
 	pm_relax(&priv->pdev->dev);
 	priv->stats.pm_relax++;
 }
-
-/**
- * icnss_get_fw_cap - Check whether FW supports specific capability or not
- * @dev: Device
- * @fw_cap: FW Capability which needs to be checked
- *
- * Return: TRUE if supported, FALSE on failure or if not supported
- */
-bool icnss_get_fw_cap(struct device *dev, enum icnss_fw_caps fw_cap)
-{
-	struct icnss_priv *priv = dev_get_drvdata(dev);
-	bool is_supported = false;
-
-	if (!priv || !priv->fw_caps)
-		return is_supported;
-
-	switch (fw_cap) {
-	case ICNSS_FW_CAP_CE_CMN_CFG_SUPPORT:
-		is_supported = !!(priv->fw_caps &
-				  QMI_WLFW_CE_CMN_CFG_SUPPORT_V01);
-		break;
-	default:
-		icnss_pr_err("Invalid FW Capability: 0x%x\n", fw_cap);
-	}
-
-	icnss_pr_dbg("FW Capability 0x%x is %s\n", fw_cap,
-		     is_supported ? "supported" : "not supported");
-
-	return is_supported;
-}
-EXPORT_SYMBOL(icnss_get_fw_cap);
 
 char *icnss_driver_event_to_str(enum icnss_driver_event_type type)
 {
@@ -444,217 +412,6 @@ bool icnss_is_fw_ready(void)
 		return test_bit(ICNSS_FW_READY, &penv->state);
 }
 EXPORT_SYMBOL(icnss_is_fw_ready);
-
-#if IS_ENABLED(CONFIG_INTERCONNECT)
-/**
- * icnss_register_bus_scale() - Setup interconnect voting data
- * @plat_priv: Platform data structure
- *
- * For different interconnect path configured in device tree setup voting data
- * for list of bandwidth requirements.
- *
- * Result: 0 for success. -EINVAL if not configured
- */
-static int icnss_register_bus_scale(struct icnss_priv *plat_priv)
-{
-	int ret = -EINVAL;
-	u32 idx, i, j, cfg_arr_size, *cfg_arr = NULL;
-	struct icnss_bus_bw_info *bus_bw_info, *tmp;
-	struct device *dev = &plat_priv->pdev->dev;
-
-	INIT_LIST_HEAD(&plat_priv->icc.list_head);
-	ret = of_property_read_u32(dev->of_node,
-				   "qcom,icc-path-count",
-				   &plat_priv->icc.path_count);
-	if (ret) {
-		icnss_pr_dbg("Platform Bus Interconnect path not configured\n");
-		return 0;
-	}
-
-	ret = of_property_read_u32(plat_priv->pdev->dev.of_node,
-				   "qcom,bus-bw-cfg-count",
-				   &plat_priv->icc.bus_bw_cfg_count);
-	if (ret) {
-		icnss_pr_err("Failed to get Bus BW Config table size\n");
-		goto cleanup;
-	}
-
-	cfg_arr_size = plat_priv->icc.path_count *
-			plat_priv->icc.bus_bw_cfg_count * ICNSS_ICC_VOTE_MAX;
-	cfg_arr = kcalloc(cfg_arr_size, sizeof(*cfg_arr), GFP_KERNEL);
-	if (!cfg_arr) {
-		icnss_pr_err("Failed to alloc cfg table mem\n");
-		ret = -ENOMEM;
-		goto cleanup;
-	}
-
-	ret = of_property_read_u32_array(plat_priv->pdev->dev.of_node,
-					 "qcom,bus-bw-cfg", cfg_arr,
-					 cfg_arr_size);
-	if (ret) {
-		icnss_pr_err("Invalid Bus BW Config Table\n");
-		goto cleanup;
-	}
-
-	icnss_pr_dbg("ICC Path_Count: %d BW_CFG_Count: %d\n",
-		     plat_priv->icc.path_count,
-		     plat_priv->icc.bus_bw_cfg_count);
-
-	for (idx = 0; idx < plat_priv->icc.path_count; idx++) {
-		bus_bw_info = devm_kzalloc(dev, sizeof(*bus_bw_info),
-					   GFP_KERNEL);
-		if (!bus_bw_info) {
-			ret = -ENOMEM;
-			goto out;
-		}
-
-		ret = of_property_read_string_index(dev->of_node,
-						    "interconnect-names", idx,
-						    &bus_bw_info->icc_name);
-		if (ret)
-			goto out;
-
-		bus_bw_info->icc_path =
-			of_icc_get(&plat_priv->pdev->dev,
-				   bus_bw_info->icc_name);
-
-		if (IS_ERR(bus_bw_info->icc_path))  {
-			ret = PTR_ERR(bus_bw_info->icc_path);
-			if (ret != -EPROBE_DEFER) {
-				icnss_pr_err("Failed to get Interconnect path for %s. Err: %d\n",
-					     bus_bw_info->icc_name, ret);
-				goto out;
-			}
-		}
-
-		bus_bw_info->cfg_table =
-			devm_kcalloc(dev, plat_priv->icc.bus_bw_cfg_count,
-				     sizeof(*bus_bw_info->cfg_table),
-				     GFP_KERNEL);
-		if (!bus_bw_info->cfg_table) {
-			ret = -ENOMEM;
-			goto out;
-		}
-
-		icnss_pr_dbg("ICC Vote CFG for path: %s\n",
-			     bus_bw_info->icc_name);
-
-		for (i = 0, j = (idx * plat_priv->icc.bus_bw_cfg_count *
-		     ICNSS_ICC_VOTE_MAX);
-		     i < plat_priv->icc.bus_bw_cfg_count;
-		     i++, j += 2) {
-			bus_bw_info->cfg_table[i].avg_bw = cfg_arr[j];
-			bus_bw_info->cfg_table[i].peak_bw = cfg_arr[j + 1];
-
-			icnss_pr_dbg("ICC Vote BW: %d avg: %d peak: %d\n",
-				     i, bus_bw_info->cfg_table[i].avg_bw,
-				     bus_bw_info->cfg_table[i].peak_bw);
-		}
-		list_add_tail(&bus_bw_info->list,
-			      &plat_priv->icc.list_head);
-	}
-	kfree(cfg_arr);
-	return 0;
-out:
-	list_for_each_entry_safe(bus_bw_info, tmp,
-				 &plat_priv->icc.list_head, list) {
-		list_del(&bus_bw_info->list);
-	}
-cleanup:
-	kfree(cfg_arr);
-	memset(&plat_priv->icc, 0, sizeof(plat_priv->icc));
-	return ret;
-}
-
-static void icnss_unregister_bus_scale(struct icnss_priv *plat_priv)
-{
-	struct icnss_bus_bw_info *bus_bw_info, *tmp;
-
-	list_for_each_entry_safe(bus_bw_info, tmp,
-				 &plat_priv->icc.list_head, list) {
-		list_del(&bus_bw_info->list);
-		if (bus_bw_info->icc_path)
-			icc_put(bus_bw_info->icc_path);
-	}
-	memset(&plat_priv->icc, 0, sizeof(plat_priv->icc));
-}
-
-/**
- * icnss_setup_bus_bandwidth() - Setup interconnect vote for given bandwidth
- * @plat_priv: Platform private data struct
- * @bw: bandwidth
- * @save: toggle flag to save bandwidth to current_bw_vote
- *
- * Setup bandwidth votes for configured interconnect paths
- *
- * Return: 0 for success
- */
-static int icnss_setup_bus_bandwidth(struct icnss_priv *plat_priv,
-				     u32 bw, bool save)
-{
-	int ret = 0;
-	struct icnss_bus_bw_info *bus_bw_info;
-
-	if (!plat_priv->icc.path_count)
-		return -EOPNOTSUPP;
-
-	if (bw >= plat_priv->icc.bus_bw_cfg_count) {
-		icnss_pr_err("Invalid bus bandwidth Type: %d", bw);
-		return -EINVAL;
-	}
-
-	list_for_each_entry(bus_bw_info, &plat_priv->icc.list_head, list) {
-		ret = icc_set_bw(bus_bw_info->icc_path,
-				 bus_bw_info->cfg_table[bw].avg_bw,
-				 bus_bw_info->cfg_table[bw].peak_bw);
-		if (ret) {
-			icnss_pr_err("Could not set BW Cfg: %d, err = %d ICC Path: %s Val: %d %d\n",
-				     bw, ret, bus_bw_info->icc_name,
-				     bus_bw_info->cfg_table[bw].avg_bw,
-				     bus_bw_info->cfg_table[bw].peak_bw);
-			break;
-		}
-	}
-
-	if (ret == 0 && save)
-		plat_priv->icc.current_bw_vote = bw;
-
-	return ret;
-}
-
-int icnss_request_bus_bandwidth(struct device *dev, int bandwidth)
-{
-	struct icnss_priv *plat_priv = dev_get_drvdata(dev);
-
-	if (!plat_priv)
-		return -ENODEV;
-
-	if (bandwidth < 0)
-		return -EINVAL;
-
-	return icnss_setup_bus_bandwidth(plat_priv, (u32)bandwidth, true);
-}
-
-#else
-static int icnss_register_bus_scale(struct icnss_priv *plat_priv)
-{
-	return 0;
-}
-
-static void icnss_unregister_bus_scale(struct icnss_priv *plat_priv) {}
-
-static int icnss_setup_bus_bandwidth(struct icnss_priv *plat_priv,
-				     u32 bw, bool save)
-{
-	return 0;
-}
-
-int icnss_request_bus_bandwidth(struct device *dev, int bandwidth)
-{
-	return 0;
-}
-#endif /* CONFIG_INTERCONNECT */
-EXPORT_SYMBOL(icnss_request_bus_bandwidth);
 
 void icnss_block_shutdown(bool status)
 {
@@ -933,7 +690,7 @@ static int icnss_get_temperature(struct icnss_priv *priv, int *temp)
 	icnss_pr_dbg("Thermal Sensor is %s\n", tsens);
 	thermal_dev = thermal_zone_get_zone_by_name(tsens);
 	if (IS_ERR_OR_NULL(thermal_dev)) {
-		icnss_pr_err("Fail to get thermal zone. ret: %ld",
+		icnss_pr_err("Fail to get thermal zone. ret: %d",
 			     PTR_ERR(thermal_dev));
 		return PTR_ERR(thermal_dev);
 	}
@@ -1403,406 +1160,6 @@ out:
 	return ret;
 }
 
-#ifdef CONFIG_CNSS2_SSR_DRIVER_DUMP
-/**
- * Icnss_host_ramdump_dev_release() - callback function for device release
- * @dev: device to be released
- *
- * Return: None
- */
-static void icnss_host_ramdump_dev_release(struct device *dev)
-{
-	icnss_pr_dbg("free host ramdump device\n");
-	kfree(dev);
-}
-
-static const char *icnss_get_wlan_str(enum cnss_host_dump_type type)
-{
-	switch (type) {
-	case CNSS_HOST_WLAN_LOGS:
-		return "wlan_logs";
-	case CNSS_HOST_HTC_CREDIT:
-		return "htc_credit";
-	case CNSS_HOST_WMI_TX_CMP:
-		return "wmi_tx_cmp";
-	case CNSS_HOST_WMI_COMMAND_LOG:
-		return "wmi_command_log";
-	case CNSS_HOST_WMI_EVENT_LOG:
-		return "wmi_event_log";
-	case CNSS_HOST_WMI_RX_EVENT:
-		return "wmi_rx_event";
-	case CNSS_HOST_HAL_SOC:
-		return "hal_soc";
-	case CNSS_HOST_GWLAN_LOGGING:
-		return "gwlan_logging";
-	case CNSS_HOST_WMI_DEBUG_LOG_INFO:
-		return "wmi_debug_log_info";
-	case CNSS_HOST_HTC_CREDIT_IDX:
-		return "htc_credit_history_idx";
-	case CNSS_HOST_HTC_CREDIT_LEN:
-		return "htc_credit_history_length";
-	case CNSS_HOST_WMI_TX_CMP_IDX:
-		return "wmi_tx_cmp_idx";
-	case CNSS_HOST_WMI_COMMAND_LOG_IDX:
-		return "wmi_command_log_idx";
-	case CNSS_HOST_WMI_EVENT_LOG_IDX:
-		return "wmi_event_log_idx";
-	case CNSS_HOST_WMI_RX_EVENT_IDX:
-		return "wmi_rx_event_idx";
-	case CNSS_HOST_HIF_CE_DESC_HISTORY_BUFF:
-		return "hif_ce_desc_history_buff";
-	case CNSS_HOST_HANG_EVENT_DATA:
-		return "hang_event_data";
-	case CNSS_HOST_CE_DESC_HIST:
-		return "hif_ce_desc_hist";
-	case CNSS_HOST_CE_COUNT_MAX:
-		return "hif_ce_count_max";
-	case CNSS_HOST_CE_HISTORY_MAX:
-		return "hif_ce_history_max";
-	case CNSS_HOST_ONLY_FOR_CRIT_CE:
-		return "hif_ce_only_for_crit";
-	case CNSS_HOST_HIF_EVENT_HISTORY:
-		return "hif_event_history";
-	case CNSS_HOST_HIF_EVENT_HIST_MAX:
-		return "hif_event_hist_max";
-	case CNSS_HOST_DP_WBM_DESC_REL:
-		return "wbm_desc_rel_ring";
-	case CNSS_HOST_DP_WBM_DESC_REL_HANDLE:
-		return "wbm_desc_rel_ring_handle";
-	case CNSS_HOST_DP_TCL_CMD:
-		return "tcl_cmd_ring";
-	case CNSS_HOST_DP_TCL_CMD_HANDLE:
-		return "tcl_cmd_ring_handle";
-	case CNSS_HOST_DP_TCL_STATUS:
-		return "tcl_status_ring";
-	case CNSS_HOST_DP_TCL_STATUS_HANDLE:
-		return "tcl_status_ring_handle";
-	case CNSS_HOST_DP_REO_REINJ:
-		return "reo_reinject_ring";
-	case CNSS_HOST_DP_REO_REINJ_HANDLE:
-		return "reo_reinject_ring_handle";
-	case CNSS_HOST_DP_RX_REL:
-		return "rx_rel_ring";
-	case CNSS_HOST_DP_RX_REL_HANDLE:
-		return "rx_rel_ring_handle";
-	case CNSS_HOST_DP_REO_EXP:
-		return "reo_exception_ring";
-	case CNSS_HOST_DP_REO_EXP_HANDLE:
-		return "reo_exception_ring_handle";
-	case CNSS_HOST_DP_REO_CMD:
-		return "reo_cmd_ring";
-	case CNSS_HOST_DP_REO_CMD_HANDLE:
-		return "reo_cmd_ring_handle";
-	case CNSS_HOST_DP_REO_STATUS:
-		return "reo_status_ring";
-	case CNSS_HOST_DP_REO_STATUS_HANDLE:
-		return "reo_status_ring_handle";
-	case CNSS_HOST_DP_TCL_DATA_0:
-		return "tcl_data_ring_0";
-	case CNSS_HOST_DP_TCL_DATA_0_HANDLE:
-		return "tcl_data_ring_0_handle";
-	case CNSS_HOST_DP_TX_COMP_0:
-		return "tx_comp_ring_0";
-	case CNSS_HOST_DP_TX_COMP_0_HANDLE:
-		return "tx_comp_ring_0_handle";
-	case CNSS_HOST_DP_TCL_DATA_1:
-		return "tcl_data_ring_1";
-	case CNSS_HOST_DP_TCL_DATA_1_HANDLE:
-		return "tcl_data_ring_1_handle";
-	case CNSS_HOST_DP_TX_COMP_1:
-		return "tx_comp_ring_1";
-	case CNSS_HOST_DP_TX_COMP_1_HANDLE:
-		return "tx_comp_ring_1_handle";
-	case CNSS_HOST_DP_TCL_DATA_2:
-		return "tcl_data_ring_2";
-	case CNSS_HOST_DP_TCL_DATA_2_HANDLE:
-		return "tcl_data_ring_2_handle";
-	case CNSS_HOST_DP_TX_COMP_2:
-		return "tx_comp_ring_2";
-	case CNSS_HOST_DP_TX_COMP_2_HANDLE:
-		return "tx_comp_ring_2_handle";
-	case CNSS_HOST_DP_REO_DST_0:
-		return "reo_dest_ring_0";
-	case CNSS_HOST_DP_REO_DST_0_HANDLE:
-		return "reo_dest_ring_0_handle";
-	case CNSS_HOST_DP_REO_DST_1:
-		return "reo_dest_ring_1";
-	case CNSS_HOST_DP_REO_DST_1_HANDLE:
-		return "reo_dest_ring_1_handle";
-	case CNSS_HOST_DP_REO_DST_2:
-		return "reo_dest_ring_2";
-	case CNSS_HOST_DP_REO_DST_2_HANDLE:
-		return "reo_dest_ring_2_handle";
-	case CNSS_HOST_DP_REO_DST_3:
-		return "reo_dest_ring_3";
-	case CNSS_HOST_DP_REO_DST_3_HANDLE:
-		return "reo_dest_ring_3_handle";
-	case CNSS_HOST_DP_REO_DST_4:
-		return "reo_dest_ring_4";
-	case CNSS_HOST_DP_REO_DST_4_HANDLE:
-		return "reo_dest_ring_4_handle";
-	case CNSS_HOST_DP_REO_DST_5:
-		return "reo_dest_ring_5";
-	case CNSS_HOST_DP_REO_DST_5_HANDLE:
-		return "reo_dest_ring_5_handle";
-	case CNSS_HOST_DP_REO_DST_6:
-		return "reo_dest_ring_6";
-	case CNSS_HOST_DP_REO_DST_6_HANDLE:
-		return "reo_dest_ring_6_handle";
-	case CNSS_HOST_DP_REO_DST_7:
-		return "reo_dest_ring_7";
-	case CNSS_HOST_DP_REO_DST_7_HANDLE:
-		return "reo_dest_ring_7_handle";
-	case CNSS_HOST_DP_PDEV_0:
-		return "dp_pdev_0";
-	case CNSS_HOST_DP_WLAN_CFG_CTX:
-		return "wlan_cfg_ctx";
-	case CNSS_HOST_DP_SOC:
-		return "dp_soc";
-	case CNSS_HOST_HAL_RX_FST:
-		return "hal_rx_fst";
-	case CNSS_HOST_DP_FISA:
-		return "dp_fisa";
-	case CNSS_HOST_DP_FISA_HW_FSE_TABLE:
-		return "dp_fisa_hw_fse_table";
-	case CNSS_HOST_DP_FISA_SW_FSE_TABLE:
-		return "dp_fisa_sw_fse_table";
-	case CNSS_HOST_HIF:
-		return "hif";
-	case CNSS_HOST_QDF_NBUF_HIST:
-		return "qdf_nbuf_history";
-	case CNSS_HOST_TCL_WBM_MAP:
-		return "tcl_wbm_map_array";
-	case CNSS_HOST_RX_MAC_BUF_RING_0:
-		return "rx_mac_buf_ring_0";
-	case CNSS_HOST_RX_MAC_BUF_RING_0_HANDLE:
-		return "rx_mac_buf_ring_0_handle";
-	case CNSS_HOST_RX_MAC_BUF_RING_1:
-		return "rx_mac_buf_ring_1";
-	case CNSS_HOST_RX_MAC_BUF_RING_1_HANDLE:
-		return "rx_mac_buf_ring_1_handle";
-	case CNSS_HOST_RX_REFILL_0:
-		return "rx_refill_buf_ring_0";
-	case CNSS_HOST_RX_REFILL_0_HANDLE:
-		return "rx_refill_buf_ring_0_handle";
-	case CNSS_HOST_CE_0:
-		return "ce_0";
-	case CNSS_HOST_CE_0_SRC_RING:
-		return "ce_0_src_ring";
-	case CNSS_HOST_CE_0_SRC_RING_CTX:
-		return "ce_0_src_ring_ctx";
-	case CNSS_HOST_CE_1:
-		return "ce_1";
-	case CNSS_HOST_CE_1_STATUS_RING:
-		return "ce_1_status_ring";
-	case CNSS_HOST_CE_1_STATUS_RING_CTX:
-		return "ce_1_status_ring_ctx";
-	case CNSS_HOST_CE_1_DEST_RING:
-		return "ce_1_dest_ring";
-	case CNSS_HOST_CE_1_DEST_RING_CTX:
-		return "ce_1_dest_ring_ctx";
-	case CNSS_HOST_CE_2:
-		return "ce_2";
-	case CNSS_HOST_CE_2_STATUS_RING:
-		return "ce_2_status_ring";
-	case CNSS_HOST_CE_2_STATUS_RING_CTX:
-		return "ce_2_status_ring_ctx";
-	case CNSS_HOST_CE_2_DEST_RING:
-		return "ce_2_dest_ring";
-	case CNSS_HOST_CE_2_DEST_RING_CTX:
-		return "ce_2_dest_ring_ctx";
-	case CNSS_HOST_CE_3:
-		return "ce_3";
-	case CNSS_HOST_CE_3_SRC_RING:
-		return "ce_3_src_ring";
-	case CNSS_HOST_CE_3_SRC_RING_CTX:
-		return "ce_3_src_ring_ctx";
-	case CNSS_HOST_CE_4:
-		return "ce_4";
-	case CNSS_HOST_CE_4_SRC_RING:
-		return "ce_4_src_ring";
-	case CNSS_HOST_CE_4_SRC_RING_CTX:
-		return "ce_4_src_ring_ctx";
-	case CNSS_HOST_CE_5:
-		return "ce_5";
-	case CNSS_HOST_CE_6:
-		return "ce_6";
-	case CNSS_HOST_CE_7:
-		return "ce_7";
-	case CNSS_HOST_CE_7_STATUS_RING:
-		return "ce_7_status_ring";
-	case CNSS_HOST_CE_7_STATUS_RING_CTX:
-		return "ce_7_status_ring_ctx";
-	case CNSS_HOST_CE_7_DEST_RING:
-		return "ce_7_dest_ring";
-	case CNSS_HOST_CE_7_DEST_RING_CTX:
-		return "ce_7_dest_ring_ctx";
-	case CNSS_HOST_CE_8:
-		return "ce_8";
-	case CNSS_HOST_DP_TCL_DATA_3:
-		return "tcl_data_ring_3";
-	case CNSS_HOST_DP_TCL_DATA_3_HANDLE:
-		return "tcl_data_ring_3_handle";
-	case CNSS_HOST_DP_TX_COMP_3:
-		return "tx_comp_ring_3";
-	case CNSS_HOST_DP_TX_COMP_3_HANDLE:
-		return "tx_comp_ring_3_handle";
-	default:
-		return "unknown";
-	}
-}
-
-static int icnss_do_host_ramdump(struct icnss_priv *priv,
-			  struct cnss_ssr_driver_dump_entry *ssr_entry,
-			  size_t num_entries_loaded)
-{
-	struct qcom_dump_segment *seg;
-	struct cnss_host_dump_meta_info meta_info = {0};
-	struct list_head head;
-	int dev_ret = -1;
-	struct device *new_device;
-	int i;
-	int ret = 0;
-	enum cnss_host_dump_type dump_type_id;
-
-	if (!dump_enabled()) {
-		icnss_pr_info("Dump collection is not enabled\n");
-		return ret;
-	}
-
-	new_device = kcalloc(1, sizeof(*new_device), GFP_KERNEL);
-	if (!new_device) {
-		icnss_pr_err("Failed to alloc device mem\n");
-		return -ENOMEM;
-	}
-
-	new_device->release = icnss_host_ramdump_dev_release;
-	device_initialize(new_device);
-	dev_set_name(new_device, "wlan_driver");
-
-	dev_ret = device_add(new_device);
-	if (dev_ret) {
-		icnss_pr_err("Failed to add new device\n");
-		goto put_device;
-	}
-
-	INIT_LIST_HEAD(&head);
-	for (i = 0; i < num_entries_loaded; i++) {
-		/* If region name registered by driver is not present in
-		 * icnss_get_wlan_str. type for that entry will not be set, but entry will
-		 * be added. Which will result in entry type being 0. Currently
-		 * entry type 0 is for wlan_logs, which will result in parsing
-		 * issue for wlan_logs as parsing is done based upon type field.
-		 * So initialize type with -1(Invalid) to avoid such issues.
-		 */
-
-		meta_info.entry[i].type = -1;
-		seg = kcalloc(1, sizeof(*seg), GFP_KERNEL);
-		if (!seg) {
-			icnss_pr_err("Failed to alloc seg entry %d\n", i);
-			continue;
-		}
-
-		seg->va = ssr_entry[i].buffer_pointer;
-		seg->da = (dma_addr_t)ssr_entry[i].buffer_pointer;
-		seg->size = ssr_entry[i].buffer_size;
-
-		// Ensure null-termination before string comparison
-		ssr_entry[i].region_name[CNSS_SSR_DRIVER_DUMP_MAX_REGIONS - 1] = '\0';
-
-		for (dump_type_id = 0; dump_type_id < CNSS_HOST_DUMP_TYPE_MAX;
-			 dump_type_id++) {
-			if (strncmp(ssr_entry[i].region_name, icnss_get_wlan_str(dump_type_id),
-				CNSS_SSR_DRIVER_DUMP_MAX_REGIONS - 1) == 0) {
-				meta_info.entry[i].type = dump_type_id;
-				break;
-			}
-		}
-		meta_info.entry[i].entry_start = i + 1;
-		meta_info.entry[i].entry_num++;
-
-		list_add_tail(&seg->node, &head);
-	}
-
-	seg = kcalloc(1, sizeof(*seg), GFP_KERNEL);
-
-	if (!seg) {
-		icnss_pr_err("%s: Failed to allocate mem for host dump seg\n",
-			     __func__);
-		goto skip_host_dump;
-	}
-
-	meta_info.magic = ICNSS_RAMDUMP_MAGIC;
-	meta_info.version = ICNSS_RAMDUMP_VERSION;
-	meta_info.chipset = priv->device_id;
-	meta_info.total_entries = num_entries_loaded;
-
-	seg->va = &meta_info;
-	seg->da = (dma_addr_t)&meta_info;
-	seg->size = sizeof(meta_info);
-
-	list_add(&seg->node, &head);
-
-	ret = qcom_elf_dump(&head, new_device, ELF_CLASS);
-
-skip_host_dump:
-	while (!list_empty(&head)) {
-		seg = list_first_entry(&head, struct qcom_dump_segment, node);
-		list_del(&seg->node);
-		kfree(seg);
-	}
-	device_del(new_device);
-put_device:
-	put_device(new_device);
-	icnss_pr_dbg("host ramdump result %d\n", ret);
-	return ret;
-}
-
-static void icnss_collect_host_dump_info(struct icnss_priv *priv)
-{
-	struct cnss_ssr_driver_dump_entry *ssr_entry;
-	size_t num_entries_loaded = 0;
-	struct device *dev = &priv->pdev->dev;
-	int x = 0;
-	int ret = -1;
-
-	ssr_entry = kmalloc(sizeof(*ssr_entry) * CNSS_HOST_DUMP_TYPE_MAX, GFP_KERNEL);
-	if (!ssr_entry) {
-		icnss_pr_err("ssr_entry malloc failed");
-		return;
-	}
-
-	if (priv->ops && priv->ops->collect_driver_dump) {
-		ret = priv->ops->collect_driver_dump(dev, ssr_entry,
-						    &num_entries_loaded);
-		if (ret) {
-			kfree(ssr_entry);
-			goto out;
-		}
-
-		for (x = 0; x < num_entries_loaded; x++) {
-			icnss_pr_vdbg("Idx:%d, ptr: %p, name: %s, size: %zu\n",
-				      x, ssr_entry[x].buffer_pointer,
-				      ssr_entry[x].region_name,
-				      ssr_entry[x].buffer_size);
-		}
-
-		icnss_do_host_ramdump(priv, ssr_entry, num_entries_loaded);
-		kfree(ssr_entry);
-		return;
-	}
-out:
-	if (ssr_entry)
-		kfree(ssr_entry);
-
-	icnss_pr_info("Host SSR elf dump collection feature disabled\n");
-}
-#else
-static inline void icnss_collect_host_dump_info(struct icnss_priv *priv)
-{
-}
-#endif
-
 static int icnss_call_driver_shutdown(struct icnss_priv *priv)
 {
 	if (!test_bit(ICNSS_DRIVER_PROBED, &priv->state))
@@ -1816,7 +1173,6 @@ static int icnss_call_driver_shutdown(struct icnss_priv *priv)
 
 	icnss_pr_dbg("Calling driver shutdown state: 0x%lx\n", priv->state);
 
-	memset(&print_optimize, 0, sizeof(print_optimize));
 	priv->ops->shutdown(&priv->pdev->dev);
 	set_bit(ICNSS_SHUTDOWN_DONE, &priv->state);
 
@@ -1830,7 +1186,6 @@ static int icnss_pd_restart_complete(struct icnss_priv *priv)
 
 	icnss_pm_relax(priv);
 
-	icnss_collect_host_dump_info(priv);
 	icnss_call_driver_shutdown(priv);
 
 	clear_bit(ICNSS_PDR, &priv->state);
@@ -1858,7 +1213,6 @@ static int icnss_pd_restart_complete(struct icnss_priv *priv)
 
 	icnss_block_shutdown(true);
 
-	memset(&print_optimize, 0, sizeof(print_optimize));
 	ret = priv->ops->reinit(&priv->pdev->dev);
 	if (ret < 0) {
 		icnss_fatal_err("Driver reinit failed: %d, state: 0x%lx\n",
@@ -1896,7 +1250,8 @@ static int icnss_driver_event_fw_ready_ind(struct icnss_priv *priv, void *data)
 	clear_bit(ICNSS_MODE_ON, &priv->state);
 	atomic_set(&priv->soc_wake_ref_count, 0);
 
-	if (priv->device_id == WCN6750_DEVICE_ID)
+	if (priv->device_id == WCN6750_DEVICE_ID ||
+	    priv->device_id == WCN6450_DEVICE_ID)
 		icnss_free_qdss_mem(priv);
 
 	icnss_pr_info("WLAN FW is ready: 0x%lx\n", priv->state);
@@ -1954,30 +1309,7 @@ static int icnss_driver_event_fw_init_done(struct icnss_priv *priv, void *data)
 	return ret;
 }
 
-void icnss_free_qdss_mem(struct icnss_priv *priv)
-{
-	struct platform_device *pdev = priv->pdev;
-	struct icnss_fw_mem *qdss_mem = priv->qdss_mem;
-	int i;
-
-	for (i = 0; i < priv->qdss_mem_seg_len; i++) {
-		if (qdss_mem[i].va && qdss_mem[i].size) {
-			icnss_pr_dbg("Freeing memory for QDSS: pa: %pa, size: 0x%zx, type: %u\n",
-				     &qdss_mem[i].pa, qdss_mem[i].size,
-				     qdss_mem[i].type);
-			dma_free_coherent(&pdev->dev,
-					  qdss_mem[i].size, qdss_mem[i].va,
-					  qdss_mem[i].pa);
-			qdss_mem[i].va = NULL;
-			qdss_mem[i].pa = 0;
-			qdss_mem[i].size = 0;
-			qdss_mem[i].type = 0;
-		}
-	}
-	priv->qdss_mem_seg_len = 0;
-}
-
-static int icnss_alloc_qdss_mem(struct icnss_priv *priv)
+int icnss_alloc_qdss_mem(struct icnss_priv *priv)
 {
 	struct platform_device *pdev = priv->pdev;
 	struct icnss_fw_mem *qdss_mem = priv->qdss_mem;
@@ -2011,6 +1343,29 @@ static int icnss_alloc_qdss_mem(struct icnss_priv *priv)
 	return 0;
 }
 
+void icnss_free_qdss_mem(struct icnss_priv *priv)
+{
+	struct platform_device *pdev = priv->pdev;
+	struct icnss_fw_mem *qdss_mem = priv->qdss_mem;
+	int i;
+
+	for (i = 0; i < priv->qdss_mem_seg_len; i++) {
+		if (qdss_mem[i].va && qdss_mem[i].size) {
+			icnss_pr_dbg("Freeing memory for QDSS: pa: %pa, size: 0x%zx, type: %u\n",
+				     &qdss_mem[i].pa, qdss_mem[i].size,
+				     qdss_mem[i].type);
+			dma_free_coherent(&pdev->dev,
+					  qdss_mem[i].size, qdss_mem[i].va,
+					  qdss_mem[i].pa);
+			qdss_mem[i].va = NULL;
+			qdss_mem[i].pa = 0;
+			qdss_mem[i].size = 0;
+			qdss_mem[i].type = 0;
+		}
+	}
+	priv->qdss_mem_seg_len = 0;
+}
+
 static int icnss_qdss_trace_req_mem_hdlr(struct icnss_priv *priv)
 {
 	int ret = 0;
@@ -2022,27 +1377,28 @@ static int icnss_qdss_trace_req_mem_hdlr(struct icnss_priv *priv)
 	return wlfw_qdss_trace_mem_info_send_sync(priv);
 }
 
-static void *icnss_qdss_trace_pa_to_va(struct icnss_fw_mem  *fw_mem, u32 mem_seg_len,
+static void *icnss_qdss_trace_pa_to_va(struct icnss_priv *priv,
 				       u64 pa, u32 size, int *seg_id)
 {
 	int i = 0;
+	struct icnss_fw_mem *qdss_mem = priv->qdss_mem;
 	u64 offset = 0;
 	void *va = NULL;
 	u64 local_pa;
 	u32 local_size;
 
-	for (i = 0; i < mem_seg_len; i++) {
-		local_pa = (u64)fw_mem[i].pa;
-		local_size = (u32)fw_mem[i].size;
+	for (i = 0; i < priv->qdss_mem_seg_len; i++) {
+		local_pa = (u64)qdss_mem[i].pa;
+		local_size = (u32)qdss_mem[i].size;
 		if (pa == local_pa && size <= local_size) {
-			va = fw_mem[i].va;
+			va = qdss_mem[i].va;
 			break;
 		}
 		if (pa > local_pa &&
 		    pa < local_pa + local_size &&
 		    pa + size <= local_pa + local_size) {
 			offset = pa - local_pa;
-			va = fw_mem[i].va + offset;
+			va = qdss_mem[i].va + offset;
 			break;
 		}
 	}
@@ -2060,30 +1416,12 @@ static int icnss_qdss_trace_save_hdlr(struct icnss_priv *priv,
 	int i;
 	void *va = NULL;
 	u64 pa;
-	u32 size, fw_mem_seg_len;
+	u32 size;
 	int seg_id = 0;
-	struct icnss_fw_mem fw_mem_seg_data;
-	struct icnss_fw_mem *fw_mem_seg;
 
-	fw_mem_seg = &fw_mem_seg_data;
-
-	switch (event_data->mem_type) {
-	case QMI_WLFW_MEM_TYPE_DDR_V01:
-
-		fw_mem_seg[0].pa = priv->msa_pa;
-		fw_mem_seg[0].va = priv->msa_va;
-		fw_mem_seg[0].size = priv->msa_mem_size;
-		fw_mem_seg_len = 1;
-		break;
-	case QMI_WLFW_MEM_QDSS_V01:
-		if (!priv->qdss_mem_seg_len)
-			goto invalid_mem_save;
-
-		fw_mem_seg = priv->qdss_mem;
-		fw_mem_seg_len = priv->qdss_mem_seg_len;
-		break;
-	default:
-		goto invalid_mem_save;
+	if (!priv->qdss_mem_seg_len) {
+		icnss_pr_err("Memory for QDSS trace is not available\n");
+		return -ENOMEM;
 	}
 
 	if (event_data->mem_seg_len == 0) {
@@ -2102,7 +1440,7 @@ static int icnss_qdss_trace_save_hdlr(struct icnss_priv *priv,
 		for (i = 0; i < event_data->mem_seg_len; i++) {
 			pa = event_data->mem_seg[i].addr;
 			size = event_data->mem_seg[i].size;
-			va = icnss_qdss_trace_pa_to_va(fw_mem_seg, fw_mem_seg_len, pa,
+			va = icnss_qdss_trace_pa_to_va(priv, pa,
 						       size, &seg_id);
 			if (!va) {
 				icnss_pr_err("Fail to find matching va for pa %pa\n",
@@ -2122,12 +1460,6 @@ static int icnss_qdss_trace_save_hdlr(struct icnss_priv *priv,
 
 	kfree(data);
 	return ret;
-
-invalid_mem_save:
-	icnss_pr_err("FW Mem type %d not allocated. Invalid save request\n",
-		     event_data->mem_type);
-	kfree(data);
-	return -EINVAL;
 }
 
 static inline int icnss_atomic_dec_if_greater_one(atomic_t *v)
@@ -2192,7 +1524,7 @@ static int icnss_event_soc_wake_release(struct icnss_priv *priv, void *data)
 
 	if (atomic_dec_if_positive(&priv->soc_wake_ref_count)) {
 		icnss_pr_soc_wake("Wake release not called. Ref count: %d",
-				  atomic_read(&priv->soc_wake_ref_count));
+				  priv->soc_wake_ref_count);
 		return 0;
 	}
 
@@ -2310,8 +1642,8 @@ static int icnss_fw_crashed(struct icnss_priv *priv,
 	return 0;
 }
 
-static int icnss_update_hang_event_data(struct icnss_priv *priv,
-					struct icnss_uevent_hang_data *hang_data)
+int icnss_update_hang_event_data(struct icnss_priv *priv,
+				 struct icnss_uevent_hang_data *hang_data)
 {
 	if (!priv->hang_event_data_va)
 		return -EINVAL;
@@ -2329,7 +1661,7 @@ static int icnss_update_hang_event_data(struct icnss_priv *priv,
 	return 0;
 }
 
-static int icnss_send_hang_event_data(struct icnss_priv *priv)
+int icnss_send_hang_event_data(struct icnss_priv *priv)
 {
 	struct icnss_uevent_hang_data hang_data = {0};
 	int ret = 0xFF;
@@ -2409,8 +1741,7 @@ static int icnss_driver_event_early_crash_ind(struct icnss_priv *priv,
 	}
 
 	priv->early_crash_ind = true;
-	if (!test_bit(ICNSS_PD_RESTART, &priv->state))
-		icnss_fw_crashed(priv, NULL);
+	icnss_fw_crashed(priv, NULL);
 
 out:
 	kfree(data);
@@ -2434,7 +1765,6 @@ static int icnss_driver_event_idle_shutdown(struct icnss_priv *priv,
 		icnss_pr_dbg("Calling driver idle shutdown, state: 0x%lx\n",
 								priv->state);
 		icnss_block_shutdown(true);
-		memset(&print_optimize, 0, sizeof(print_optimize));
 		ret = priv->ops->idle_shutdown(&priv->pdev->dev);
 		icnss_block_shutdown(false);
 	}
@@ -2458,7 +1788,6 @@ static int icnss_driver_event_idle_restart(struct icnss_priv *priv,
 		icnss_pr_dbg("Calling driver idle restart, state: 0x%lx\n",
 								priv->state);
 		icnss_block_shutdown(true);
-		memset(&print_optimize, 0, sizeof(print_optimize));
 		ret = priv->ops->idle_restart(&priv->pdev->dev);
 		icnss_block_shutdown(false);
 	}
@@ -2562,9 +1891,9 @@ static int icnss_subsys_restart_level(struct icnss_priv *priv, void *data)
 	}
 
 	ret = wlfw_subsys_restart_level_msg(priv, event_data->restart_level);
-
 out:
 	kfree(data);
+
 	return ret;
 }
 
@@ -2814,8 +2143,7 @@ static void icnss_update_state_send_modem_shutdown(struct icnss_priv *priv,
 			atomic_set(&priv->is_shutdown, false);
 			if (!test_bit(ICNSS_PD_RESTART, &priv->state) &&
 				!test_bit(ICNSS_SHUTDOWN_DONE, &priv->state) &&
-				!test_bit(ICNSS_BLOCK_SHUTDOWN, &priv->state) &&
-				!atomic_read(&priv->is_idle_shutdown)) {
+				!test_bit(ICNSS_BLOCK_SHUTDOWN, &priv->state)) {
 				clear_bit(ICNSS_FW_READY, &priv->state);
 				icnss_driver_event_post(priv,
 					  ICNSS_DRIVER_EVENT_UNREGISTER_DRIVER,
@@ -3084,8 +2412,6 @@ static int icnss_wpss_ssr_register_notifier(struct icnss_priv *priv)
 
 	set_bit(ICNSS_SSR_REGISTERED, &priv->state);
 
-	atomic_set(&priv->is_idle_shutdown, false);
-
 	return ret;
 }
 
@@ -3298,7 +2624,7 @@ static void icnss_pdr_notifier_cb(int state, char *service_path, void *priv_cb)
 	if (!priv)
 		return;
 
-	icnss_pr_dbg("PD service notification: 0x%x state: 0x%lx\n",
+	icnss_pr_dbg("PD service notification: 0x%lx state: 0x%lx\n",
 		     state, priv->state);
 
 	switch (state) {
@@ -3421,7 +2747,7 @@ fail_alloc_major:
 	return ret;
 }
 
-static void *icnss_create_ramdump_device(struct icnss_priv *priv, const char *dev_name)
+void *icnss_create_ramdump_device(struct icnss_priv *priv, const char *dev_name)
 {
 	int ret = 0;
 	struct icnss_ramdump_info *ramdump_info;
@@ -3772,25 +3098,6 @@ int icnss_qmi_send(struct device *dev, int type, void *cmd,
 }
 EXPORT_SYMBOL(icnss_qmi_send);
 
-int icnss_register_driver_async_data_cb(struct device *dev, void *cb_ctx,
-					int (*cb)(void *ctx, uint16_t type,
-						  void *event, int event_len))
-{
-	struct icnss_priv *plat_priv = dev_get_drvdata(dev);
-
-	if (!plat_priv)
-		return -ENODEV;
-
-	if (!test_bit(ICNSS_WLFW_CONNECTED, &plat_priv->state))
-		return -EINVAL;
-
-	plat_priv->get_driver_async_data_cb = cb;
-	plat_priv->get_driver_async_data_ctx = cb_ctx;
-
-	return 0;
-}
-EXPORT_SYMBOL(icnss_register_driver_async_data_cb);
-
 int __icnss_register_driver(struct icnss_driver_ops *ops,
 			    struct module *owner, const char *mod_name)
 {
@@ -3866,7 +3173,7 @@ EXPORT_SYMBOL(icnss_unregister_driver);
 
 static struct icnss_msi_config msi_config_wcn6750 = {
 	.total_vectors = 28,
-	.total_users = MSI_USERS,
+	.total_users = 2,
 	.users = (struct icnss_msi_user[]) {
 		{ .name = "CE", .num_vectors = 10, .base_vector = 0 },
 		{ .name = "DP", .num_vectors = 18, .base_vector = 10 },
@@ -3875,7 +3182,7 @@ static struct icnss_msi_config msi_config_wcn6750 = {
 
 static struct icnss_msi_config msi_config_wcn6450 = {
 	.total_vectors = 14,
-	.total_users = MSI_USERS,
+	.total_users = 2,
 	.users = (struct icnss_msi_user[]) {
 		{ .name = "CE", .num_vectors = 12, .base_vector = 0 },
 		{ .name = "DP", .num_vectors = 2, .base_vector = 12 },
@@ -3915,14 +3222,10 @@ int icnss_get_user_msi_assignment(struct device *dev, char *user_name,
 			*user_base_data = msi_config->users[idx].base_vector
 				+ priv->msi_base_data;
 			*base_vector = msi_config->users[idx].base_vector;
-			/*Add only single print for each user*/
-			if (print_optimize.msi_log_chk[idx]++)
-				goto skip_print;
 
 			icnss_pr_dbg("Assign MSI to user: %s, num_vectors: %d, user_base_data: %u, base_vector: %u\n",
 				    user_name, *num_vectors, *user_base_data,
 				    *base_vector);
-skip_print:
 
 			return 0;
 		}
@@ -4458,14 +3761,14 @@ struct iommu_domain *icnss_smmu_get_domain(struct device *dev)
 EXPORT_SYMBOL(icnss_smmu_get_domain);
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0))
-static int icnss_iommu_map(struct iommu_domain *domain,
-			   unsigned long iova, phys_addr_t paddr, size_t size, int prot)
+int icnss_iommu_map(struct iommu_domain *domain,
+				   unsigned long iova, phys_addr_t paddr, size_t size, int prot)
 {
 		return iommu_map(domain, iova, paddr, size, prot);
 }
 #else
-static int icnss_iommu_map(struct iommu_domain *domain,
-			   unsigned long iova, phys_addr_t paddr, size_t size, int prot)
+int icnss_iommu_map(struct iommu_domain *domain,
+				   unsigned long iova, phys_addr_t paddr, size_t size, int prot)
 {
 		return iommu_map(domain, iova, paddr, size, prot, GFP_KERNEL);
 }
@@ -4525,7 +3828,7 @@ int icnss_smmu_map(struct device *dev,
 	priv->smmu_iova_ipa_current = iova + len;
 	*iova_addr = (uint32_t)(iova + paddr - rounddown(paddr, PAGE_SIZE));
 
-	icnss_pr_dbg("IOVA addr mapped to physical addr %x\n", *iova_addr);
+	icnss_pr_dbg("IOVA addr mapped to physical addr %lx\n", *iova_addr);
 	return 0;
 }
 EXPORT_SYMBOL(icnss_smmu_map);
@@ -4631,29 +3934,20 @@ EXPORT_SYMBOL(icnss_trigger_recovery);
 int icnss_idle_shutdown(struct device *dev)
 {
 	struct icnss_priv *priv = dev_get_drvdata(dev);
-	int ret = 0;
 
 	if (!priv) {
 		icnss_pr_err("Invalid drvdata: dev %pK", dev);
-		ret = -EINVAL;
-		goto out;
+		return -EINVAL;
 	}
-
-	atomic_set(&priv->is_idle_shutdown, true);
 
 	if (priv->is_ssr || test_bit(ICNSS_PDR, &priv->state) ||
-	    test_bit(ICNSS_REJUVENATE, &priv->state) || atomic_read(&priv->is_shutdown)) {
-		icnss_pr_err("SSR/PDR/Shutdown is already in-progress during idle shutdown\n");
-		atomic_set(&priv->is_idle_shutdown, false);
-		ret = -EBUSY;
-		goto out;
+	    test_bit(ICNSS_REJUVENATE, &priv->state)) {
+		icnss_pr_err("SSR/PDR is already in-progress during idle shutdown\n");
+		return -EBUSY;
 	}
 
-	ret = icnss_driver_event_post(priv, ICNSS_DRIVER_EVENT_IDLE_SHUTDOWN,
+	return icnss_driver_event_post(priv, ICNSS_DRIVER_EVENT_IDLE_SHUTDOWN,
 					ICNSS_EVENT_SYNC_UNINTERRUPTIBLE, NULL);
-	atomic_set(&priv->is_idle_shutdown, false);
-out:
-	return ret;
 }
 EXPORT_SYMBOL(icnss_idle_shutdown);
 
@@ -5097,7 +4391,7 @@ static int icnss_resource_parse(struct icnss_priv *priv)
 			ret = -ENOMEM;
 			goto put_clk;
 		}
-		icnss_pr_dbg("MSI Addr pa: %pa, iova: 0x%lluK\n",
+		icnss_pr_dbg("MSI Addr pa: %pa, iova: 0x%pK\n",
 			     &priv->msi_addr_pa,
 			     priv->msi_addr_iova);
 
@@ -5221,7 +4515,6 @@ static int icnss_smmu_fault_handler(struct iommu_domain *domain,
 	}
 
 	if (test_bit(ICNSS_FW_READY, &priv->state)) {
-		clear_bit(ICNSS_FW_READY, &priv->state);
 		fw_down_data.crashed = true;
 		icnss_call_driver_uevent(priv, ICNSS_UEVENT_SMMU_FAULT,
 					 &fw_down_data);
@@ -5260,9 +4553,6 @@ static int icnss_smmu_dt_parse(struct icnss_priv *priv)
 
 		priv->iommu_domain =
 			iommu_get_domain_for_dev(&pdev->dev);
-
-		if (!priv->iommu_domain)
-			return -EPROBE_DEFER;
 
 		ret = of_property_read_string(dev->of_node, "qcom,iommu-dma",
 					      &iommu_dma_type);
@@ -5432,11 +4722,9 @@ static void rproc_restart_level_notifier(void *data, struct rproc *rproc)
 		      rproc->name, strlen(rproc->name),
 		      rproc->recovery_disabled);
 	if (strnstr(rproc->name, "wpss", strlen(rproc->name))) {
-		restart_level_data = kzalloc(sizeof(*restart_level_data),
-					     GFP_ATOMIC);
+		restart_level_data = kzalloc(sizeof(*restart_level_data),GFP_ATOMIC);
 		if (!restart_level_data)
 			return;
-
 		if (rproc->recovery_disabled)
 			restart_level_data->restart_level = ICNSS_DISABLE_M3_SSR;
 		else
@@ -5475,25 +4763,9 @@ static void unregister_rproc_restart_level_notifier(void)
 	unregister_trace_android_vh_rproc_recovery_set(rproc_restart_level_notifier, NULL);
 }
 
-static const char *icnss_get_device_name(const struct platform_device_id *device_id)
-{
-	switch (device_id->driver_data)	{
-	case WCN6750_DEVICE_ID:
-		return "MOSELLE";
-
-	case ADRASTEA_DEVICE_ID:
-		return "ADRASTEA";
-
-	case WCN6450_DEVICE_ID:
-		return "EVROS";
-	}
-	return "UNKNOWN";
-}
-
 static int icnss_probe(struct platform_device *pdev)
 {
 	int ret = 0;
-	const char *device_name;
 	struct device *dev = &pdev->dev;
 	struct icnss_priv *priv;
 	const struct of_device_id *of_id;
@@ -5512,8 +4784,8 @@ static int icnss_probe(struct platform_device *pdev)
 	}
 
 	device_id = of_id->data;
-	device_name = icnss_get_device_name(device_id);
-	icnss_pr_dbg("Platform driver probe for %s!\n", device_name);
+
+	icnss_pr_dbg("Platform driver probe\n");
 
 	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
@@ -5543,13 +4815,9 @@ static int icnss_probe(struct platform_device *pdev)
 	if (ret)
 		goto out_free_resources;
 
-	ret = icnss_register_bus_scale(priv);
-	if (ret)
-		goto out_free_resources;
-
 	ret = icnss_smmu_dt_parse(priv);
 	if (ret)
-		goto unreg_bus_scale;
+		goto out_free_resources;
 
 	spin_lock_init(&priv->event_lock);
 	spin_lock_init(&priv->on_off_lock);
@@ -5651,8 +4919,6 @@ out_destroy_wq:
 	destroy_workqueue(priv->event_wq);
 smmu_cleanup:
 	priv->iommu_domain = NULL;
-unreg_bus_scale:
-	icnss_unregister_bus_scale(priv);
 out_free_resources:
 	icnss_put_resources(priv);
 out_reset_drvdata:
@@ -5661,7 +4927,7 @@ out_reset_drvdata:
 	return ret;
 }
 
-static void icnss_destroy_ramdump_device(struct icnss_ramdump_info *ramdump_info)
+void icnss_destroy_ramdump_device(struct icnss_ramdump_info *ramdump_info)
 {
 
 	if (IS_ERR_OR_NULL(ramdump_info))
@@ -5686,11 +4952,7 @@ static void icnss_unregister_power_supply_notifier(struct icnss_priv *priv)
 	}
 }
 
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0))
 static int icnss_remove(struct platform_device *pdev)
-#else
-static void icnss_remove(struct platform_device *pdev)
-#endif
 {
 	struct icnss_priv *priv = dev_get_drvdata(&pdev->dev);
 
@@ -5763,9 +5025,7 @@ static void icnss_remove(struct platform_device *pdev)
 
 	dev_set_drvdata(&pdev->dev, NULL);
 
-#if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 10, 0))
 	return 0;
-#endif
 }
 
 void icnss_recovery_timeout_hdlr(struct timer_list *t)
@@ -6015,32 +5275,8 @@ static struct platform_driver icnss_driver = {
 	},
 };
 
-/**
- * icnss_has_valid_dt_node() - Check if valid device tree node present
- *
- * Valid device tree node means a node with "compatible" property from the
- * device match table and "status" property is not disabled.
- *
- * Return: true if valid device tree node found, false if not found
- */
-static bool icnss_has_valid_dt_node(void)
-{
-	struct device_node *dn = NULL;
-
-	for_each_matching_node(dn, icnss_dt_match) {
-		if (of_device_is_available(dn))
-			return true;
-	}
-
-	icnss_pr_info("No valid icnss2 dtsi entry\n");
-	return false;
-}
-
 static int __init icnss_initialize(void)
 {
-	if (!icnss_has_valid_dt_node())
-		return -ENODEV;
-
 	icnss_debug_init();
 	return platform_driver_register(&icnss_driver);
 }

@@ -37,17 +37,14 @@
 /* Preprocessor definitions and constants */
 #define QDF_MAX_SGLIST 4
 
-#define __QDF_DECLARE_FLEX_ARRAY(type, name) \
-	struct { \
-		struct {} dummy_struct; \
-		type name[]; \
-	}
-
 /* Define a QDF macro for declaring flexible arrays */
 #define QDF_FLEX_ARRAY(type, name) \
 	union { \
 		type name ## _first_element; \
-		__QDF_DECLARE_FLEX_ARRAY(type, name); \
+		struct { \
+			struct {} dummy_struct; \
+			type name[]; \
+		}; \
 	}
 
 /*
@@ -1643,7 +1640,6 @@ enum qdf_suspend_type {
  * @QDF_VDEV_ACTIVE_SER_LINK_SWITCH_TIMEOUT: Active link switch cmd in
  * serialization timed out.
  * @QDF_ENABLE_IRQ_FAILURE: Failed to enable IRQs
- * @QDF_DP_INVALID_PEER_MAP: DP Invalid peer map
  */
 enum qdf_hang_reason {
 	QDF_REASON_UNSPECIFIED,
@@ -1689,7 +1685,6 @@ enum qdf_hang_reason {
 	QDF_VDEV_ACTIVE_SER_REASSOC_TIMEOUT,
 	QDF_VDEV_ACTIVE_SER_LINK_SWITCH_TIMEOUT,
 	QDF_ENABLE_IRQ_FAILURE,
-	QDF_DP_INVALID_PEER_MAP,
 };
 
 /**

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -18,6 +18,11 @@
  *  DOC: osif_dp_txrx.c
  *  This file contains DP component's TX/RX osif API implementation
  */
+#ifdef WLAN_FEATURE_OSRTP
+#include "mixdp.h"
+#include "xdp_sock_drv.h"
+#include "xsk_buff_pool.h"
+#endif
 #include "os_if_dp.h"
 #include "os_if_dp_lro.h"
 #include <wlan_dp_public_struct.h>
@@ -40,10 +45,6 @@
 #include <hif.h>
 #include <wlan_hdd_main.h>
 #include "wlan_hdd_wmm.h"
-
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
-#include <net/gro.h>
-#endif
 
 /**
  * osif_dp_classify_pkt() - classify packet
@@ -211,26 +212,6 @@ void osif_dp_mark_pkt_type(struct sk_buff *skb)
 #endif
 #endif
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 15, 0))
-static inline void osif_dp_napi_flush(struct napi_struct *napi)
-{
-	if (napi->gro.rx_count) {
-		netif_receive_skb_list(&napi->gro.rx_list);
-		qdf_init_list_head(&napi->gro.rx_list);
-		napi->gro.rx_count = 0;
-	}
-}
-#else
-static inline void osif_dp_napi_flush(struct napi_struct *napi)
-{
-	if (napi->rx_count) {
-		netif_receive_skb_list(&napi->rx_list);
-		qdf_init_list_head(&napi->rx_list);
-		napi->rx_count = 0;
-	}
-}
-#endif /* KERNEL_VERSION(6, 15, 0)*/
-
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
 /**
  * osif_dp_rx_thread_napi_gro_flush() - do gro flush
@@ -251,7 +232,11 @@ void osif_dp_rx_thread_napi_gro_flush(struct napi_struct *napi,
 		if (flush_code != DP_RX_GRO_LOW_TPUT_FLUSH)
 			napi_gro_flush(napi, false);
 
-		osif_dp_napi_flush(napi);
+		if (napi->rx_count) {
+			netif_receive_skb_list(&napi->rx_list);
+			qdf_init_list_head(&napi->rx_list);
+			napi->rx_count = 0;
+		}
 	}
 }
 #else
@@ -645,6 +630,27 @@ QDF_STATUS osif_dp_rx_pkt_to_nw(qdf_nbuf_t nbuf, enum dp_nbuf_push_type type)
 	return QDF_STATUS_E_FAILURE;
 }
 
+#ifdef WLAN_FEATURE_OSRTP
+static QDF_STATUS osif_dp_rx_osrtp_pkt_to_us(qdf_nbuf_t nbuf, struct xsk_buff_pool *xsk_pool)
+{
+	struct xdp_buff *xdp = NULL;
+
+	xdp = mi_xsk_buff_alloc(xsk_pool);
+	if (xdp) {
+		qdf_mem_copy(xdp->data, qdf_nbuf_data(nbuf), qdf_nbuf_len(nbuf));
+		xdp->data_end = xdp->data + qdf_nbuf_len(nbuf);
+
+		if (qdf_unlikely(mi_xdp_do_redirect(xdp))) {
+			mi_xsk_buff_free(xdp);
+		}
+	}
+
+	qdf_nbuf_dev_kfree(nbuf);
+
+	return QDF_STATUS_SUCCESS;
+}
+#endif
+
 void os_if_dp_register_txrx_callbacks(struct wlan_dp_psoc_callbacks *cb_obj)
 {
 	cb_obj->dp_nbuf_push_pkt = osif_dp_rx_pkt_to_nw;
@@ -660,4 +666,8 @@ void os_if_dp_register_txrx_callbacks(struct wlan_dp_psoc_callbacks *cb_obj)
 	osif_dp_register_arp_unsolicited_cbk(cb_obj);
 
 	osif_dp_register_send_rx_pkt_over_nl(cb_obj);
+
+#ifdef WLAN_FEATURE_OSRTP
+	cb_obj->dp_rx_osrtp_pkt = osif_dp_rx_osrtp_pkt_to_us;
+#endif
 }
