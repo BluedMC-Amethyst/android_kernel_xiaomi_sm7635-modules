@@ -184,6 +184,27 @@ static int aw882xx_i2c_reads(struct aw882xx *aw882xx,
 	return 0;
 }
 
+/*
+ * The FS1945 second source on amethyst NACKs for a while after the reset
+ * pulse in aw882xx_hw_reset(); stock (driver Dv1.14.2) reads it at ~2.9 s,
+ * gets five -ENOTCONN, logs "retray 5 times,still error,try usleep 3s",
+ * sleeps 3 s and then reads it fine. Do the same, but only once per device
+ * so a part that is really absent does not stall every later access.
+ */
+static bool aw882xx_i2c_not_ready_wait(struct aw882xx *aw882xx,
+	const char *op, unsigned char cnt, int ret)
+{
+	if (aw882xx->i2c_slept || ret != -ENOTCONN)
+		return false;
+
+	aw882xx->i2c_slept = 1;
+	aw_dev_err(aw882xx->dev,
+		"retray %d times,still error,try usleep 3s, %s cnt = %d error = %d",
+		AW_I2C_RETRIES, op, cnt, ret);
+	msleep(AW_I2C_NOT_READY_WAIT_MS);
+	return true;
+}
+
 int aw882xx_i2c_write(struct aw882xx *aw882xx,
 	unsigned char reg_addr, unsigned int reg_data)
 {
@@ -206,6 +227,14 @@ int aw882xx_i2c_write(struct aw882xx *aw882xx,
 			break;
 		}
 		cnt++;
+	}
+
+	if (ret < 0 && aw882xx_i2c_not_ready_wait(aw882xx, "i2c_write", cnt, ret)) {
+		ret = aw882xx_i2c_writes(aw882xx, reg_addr, buf, 2);
+		if (ret < 0)
+			aw_dev_err(aw882xx->dev,
+				"usleep 3s still ereror, i2c_write cnt= %d error = %d",
+				cnt, ret);
 	}
 
 	return ret;
@@ -231,6 +260,16 @@ int aw882xx_i2c_read(struct aw882xx *aw882xx,
 			break;
 		}
 		cnt++;
+	}
+
+	if (ret < 0 && aw882xx_i2c_not_ready_wait(aw882xx, "i2c_read", cnt, ret)) {
+		ret = aw882xx_i2c_reads(aw882xx, reg_addr, buf, 2);
+		if (ret < 0)
+			aw_dev_err(aw882xx->dev,
+				"usleep 3s still ereror, i2c_read cnt = %d error= %d",
+				cnt, ret);
+		else
+			*reg_data = (buf[0]<<8) | (buf[1]<<0);
 	}
 
 	return ret;

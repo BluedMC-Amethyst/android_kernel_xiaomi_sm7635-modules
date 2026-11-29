@@ -20,6 +20,7 @@
 
 #define AW_I2C_RETRIES			5	/* 5 times */
 #define AW_I2C_RETRY_DELAY		5	/* 5 ms */
+#define AW_I2C_NOT_READY_WAIT_MS	3000	/* stock: "try usleep 3s" */
 
 #define ACF_BIN_NAME	"aw882xx_acf.bin"
 
@@ -147,6 +148,7 @@ struct aw882xx {
 	unsigned char sync_load;	/* DT sync-load: load ACF in codec probe */
 	unsigned char dbg_en_prof;	/* debug enable/disable profile function */
 	unsigned char allow_pw;		/* allow power */
+	unsigned char i2c_slept;	/* 3 s not-ready wait already used */
 	int reset_gpio;
 	int irq_gpio;
 	int spksw_gpio;		/* amethyst: speaker/receiver path switch */
