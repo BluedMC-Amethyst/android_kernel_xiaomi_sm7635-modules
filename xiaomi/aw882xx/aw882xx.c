@@ -188,16 +188,14 @@ static int aw882xx_i2c_reads(struct aw882xx *aw882xx,
  * The FS1945 second source on amethyst NACKs for a while after the reset
  * pulse in aw882xx_hw_reset(); stock (driver Dv1.14.2) reads it at ~2.9 s,
  * gets five -ENOTCONN, logs "retray 5 times,still error,try usleep 3s",
- * sleeps 3 s and then reads it fine. Do the same, but only once per device
- * so a part that is really absent does not stall every later access.
+ * sleeps 3 s and then reads it fine. Stock (aw882xx_i2c_read @0x298 and
+ * aw882xx_i2c_write @0x48 in aw882xx_dlkm.ko, and MiCode's Dv1.14.2 source)
+ * does this on every call that fails five times, whatever the error, so the
+ * Awinic and FS1945 ID reads in probe can each wait 3 s. Match that exactly.
  */
 static bool aw882xx_i2c_not_ready_wait(struct aw882xx *aw882xx,
 	const char *op, unsigned char cnt, int ret)
 {
-	if (aw882xx->i2c_slept || ret != -ENOTCONN)
-		return false;
-
-	aw882xx->i2c_slept = 1;
 	aw_dev_err(aw882xx->dev,
 		"retray %d times,still error,try usleep 3s, %s cnt = %d error = %d",
 		AW_I2C_RETRIES, op, cnt, ret);
@@ -1931,6 +1929,8 @@ static int aw882xx_parse_gpio_dt(struct aw882xx *aw882xx,
 		aw_dev_info(aw882xx->dev, "irq gpio provided ok.");
 	}
 	aw882xx->spksw_gpio = of_get_named_gpio(np, "spksw-gpio", 0);
+	if (aw882xx->spksw_gpio >= 0)
+		aw_dev_info(aw882xx->dev, "spksw gpio provided ok.");
 #ifdef CONFIG_AW_MTK_RCV_SUPPORT
 	aw882xx->rcv_gpio = of_get_named_gpio(np, "rcv-gpio", 0);
 	if (aw882xx->rcv_gpio < 0) {

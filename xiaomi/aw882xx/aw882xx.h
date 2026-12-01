@@ -148,7 +148,6 @@ struct aw882xx {
 	unsigned char sync_load;	/* DT sync-load: load ACF in codec probe */
 	unsigned char dbg_en_prof;	/* debug enable/disable profile function */
 	unsigned char allow_pw;		/* allow power */
-	unsigned char i2c_slept;	/* 3 s not-ready wait already used */
 	int reset_gpio;
 	int irq_gpio;
 	int spksw_gpio;		/* amethyst: speaker/receiver path switch */
