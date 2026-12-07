@@ -415,6 +415,20 @@ int msm_common_snd_hw_params(struct snd_pcm_substream *substream,
 		return -EINVAL;
 	}
 
+	/*
+	 * amethyst: stock machine_dlkm runs the FS1945 TDM bus with 16-bit
+	 * slots (96000 * 16 * 4 = 6.144 MHz, the BCLK the amps' PLL and the
+	 * ADSP TDM endpoint are configured for). With the default 32-bit slots
+	 * the interface clock is voted at 12.288 MHz and the speaker graph
+	 * fails to start (gsl_graph_start failed, AGM -131).
+	 */
+	if (get_smartpa_type() == SMARTPA_FS19XX) {
+		dev_info(rtd->card->dev,
+			"%s: SMARTPA_FS19XX slot_width overwrite to 16.\n",
+			__func__);
+		slot_width = 16;
+	}
+
 	if (index >= 0) {
 		mutex_lock(&pdata->lock[index]);
 		if (atomic_read(&pdata->lpass_intf_clk_ref_cnt[index]) == 0) {
