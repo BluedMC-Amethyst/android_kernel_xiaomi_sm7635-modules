@@ -438,6 +438,8 @@ static int fsm_set_fmt(struct snd_soc_dai *dai, unsigned int fmt)
 	return ret;
 }
 
+#define FSM_TDM_SLOTS 4
+
 static int fsm_hw_params(struct snd_pcm_substream *substream,
 			struct snd_pcm_hw_params *params,
 			struct snd_soc_dai *dai)
@@ -461,9 +463,14 @@ static int fsm_hw_params(struct snd_pcm_substream *substream,
 
 	srate = params_rate(params);
 	chn_size = snd_pcm_format_physical_width(format);
-	channel = params_channels(params);
-	if (channel < 2)
-		channel = 2;
+	/*
+	 * amethyst: the amps sit on a 4-slot TDM bus, so stock computes BCLK
+	 * from 4 slots whatever the stream's channel count. Playback opens
+	 * 3 channels; using that gives 96000*16*3 = 4608000, which is not in
+	 * g_fs19xx_pll_tbl, so fs19xx_start_up() fails and the speakers stay
+	 * silent.
+	 */
+	channel = FSM_TDM_SLOTS;
 	bclk = srate * chn_size * channel;
 	fsm_set_i2s_clocks(srate, bclk);
 	pr_info("srate:%d, chn:%d, chn_size:%d, bclk:%d", srate,
