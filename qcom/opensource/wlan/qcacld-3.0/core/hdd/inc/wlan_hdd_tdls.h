@@ -25,6 +25,17 @@
  */
 
 #include "qca_vendor.h"
+#include <linux/version.h>
+
+/*
+ * cfg80211 tdls_mgmt() gained a link_id argument after peer in upstream
+ * 6.5 (c6112046b1a9). The 6.1 LTS backported it in 6.1.189.
+ */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0)) || \
+	((LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 189)) && \
+	 (LINUX_VERSION_CODE < KERNEL_VERSION(6, 2, 0)))
+#define CFG80211_TDLS_MGMT_LINK_ID 1
+#endif
 
 struct hdd_context;
 
@@ -142,7 +153,7 @@ int wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 				uint16_t status_code, uint32_t peer_capability,
 				bool initiator, const uint8_t *buf,
 				size_t len, int link_id);
-#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 5, 0))
+#elif defined(CFG80211_TDLS_MGMT_LINK_ID)
 int wlan_hdd_cfg80211_tdls_mgmt(struct wiphy *wiphy,
 				struct net_device *dev, const u8 *peer,
 				int link_id, u8 action_code,
